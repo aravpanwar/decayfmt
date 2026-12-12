@@ -1,13 +1,10 @@
 //! Open a decayfmt file: corrupt it in place on disk, then display it.
 //!
-//! This module owns the entire open flow and all of its file I/O. The order of
-//! operations is fixed and must not be reordered: x is parsed from the filename, the
-//! file is confirmed writable, the header and payload are validated, the payload is
-//! corrupted, the corrupted bytes are written back to disk, and only then is the result
-//! displayed. Corruption is written
-//! before display, so a crash mid-flow cannot produce an uncorrupted read. The whole
-//! read-modify-write sequence runs under an exclusive advisory lock on the file, so
-//! overlapping opens each cost their own corruption instead of overwriting each other.
+//! x comes from the filename. The file must be writable, and its header and payload
+//! must be valid, before anything changes. The decay is written to disk before the
+//! viewer starts, so every display has already cost its corruption. The read, corrupt,
+//! and write run under an exclusive advisory lock on the file, so overlapping opens
+//! each cost their own corruption instead of overwriting each other.
 
 use crate::corrupt::corrupt;
 use crate::error::DecayError;
@@ -45,13 +42,9 @@ fn ensure_writable(path: &Path) -> Result<(), DecayError> {
 /// Corrupts a decayfmt file in place on disk and returns its header and the new
 /// file bytes.
 ///
-/// This is the persisted half of the open flow: parse x, verify writability, corrupt
-/// the payload, write it back. It performs no display, so the corruption it writes is
-/// independent of the display path. The header is read but never changed; only the
-/// payload is corrupted.
-///
-/// Public so embedding callers can commit an open without the display side of
-/// `open_file`.
+/// This is `open_file` without the viewer: it validates the file, corrupts the
+/// payload, and writes it back, leaving the header unchanged. Library callers use it
+/// to decay a file without launching anything.
 pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
     let (filename_type, x) = parse_filename(path)?;
     ensure_writable(path)?;
@@ -103,12 +96,10 @@ pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
     validate_payload(header.metadata, payload.len())?;
     corrupt(payload, header.file_type, x);
 
-    // Persist the corruption by overwriting only the payload region in place, through
-    // the same locked handle the payload was read from. The header bytes on disk are
-    // never rewritten, and because corruption preserves length the file is never
-    // truncated. The previous payload bytes are not kept anywhere. A crash mid-write
-    // leaves a partially corrupted payload behind an intact header, so the file still
-    // decays rather than bricking.
+    // Overwrite only the payload region, through the same locked handle it was read
+    // from. Corruption preserves length, so the header is never rewritten and the file
+    // is never truncated. A crash mid-write leaves a partly corrupted payload behind an
+    // intact header, so the file can still be opened.
     file.seek(SeekFrom::Start(HEADER_SIZE as u64))
         .map_err(|error| DecayError::Io {
             context: format!("couldn't seek past the header in '{}'", path.display()),
@@ -460,8 +451,8 @@ mod tests {
             encode_file(source, &decay_file).expect("encode should succeed");
 
             let before = fs::read(&decay_file).expect("read encoded file");
-            // decay_in_place is the persisted half of open, without the display step,
-            // so the test exercises the corruption write without spawning a viewer.
+            // decay_in_place is open without the viewer, so the test checks the write
+            // without launching anything.
             decay_in_place(&decay_file).expect("decay should succeed");
             let after = fs::read(&decay_file).expect("read opened file");
 

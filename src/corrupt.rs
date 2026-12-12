@@ -1,14 +1,12 @@
 //! Corruption algorithms for image, text, and audio payloads.
 //!
-//! These are pure functions over byte slices. There is no file I/O and no CLI
-//! logic here; the caller is responsible for reading the payload, calling into
-//! this module, and writing the result back. The invariant this module upholds is
-//! that corruption is always stochastic and always drawn from a cryptographically
-//! secure generator seeded from operating system entropy, never from a fixed seed,
-//! so the corruption sequence is not reproducible. Large payloads are
-//! processed in parallel regions, each of which seeds its own OS-entropy
-//! generator; the per-byte decisions stay independent across region boundaries,
-//! so the aggregate remains undirected noise.
+//! These functions work on byte slices and do no file I/O; the caller reads the
+//! payload, corrupts it here, and writes it back. Randomness comes from
+//! `rand::thread_rng`, a cryptographically secure generator that rand seeds from
+//! operating system entropy, so two opens of the same bytes decay differently. Large
+//! payloads are split into regions and processed in parallel. Each worker thread draws
+//! from its own thread-local generator, which can serve several regions; every byte
+//! still gets its own independent draw.
 
 // `chunks_exact_to_as_chunks` (a newer clippy lint) suggests `slice::as_chunks`, which is
 // stable only from Rust 1.88; we keep `chunks_exact` to preserve a low minimum supported
@@ -92,11 +90,8 @@ fn probability_threshold(x: f64) -> u16 {
 
 /// Corrupts a payload in place according to its file type and instability value x.
 ///
-/// Mutates the slice directly. Randomness is drawn in bulk from `rand::thread_rng`
-/// generators, cryptographically secure and seeded from operating system entropy;
-/// large payloads are split into parallel regions that each seed their own
-/// generator, so two opens of the same bytes produce different results. Upholds
-/// the invariant that corruption is never driven by a fixed, replayable seed.
+/// Randomness is drawn in bulk from the calling thread's `rand::thread_rng`, so the
+/// result differs on every call.
 pub fn corrupt(payload: &mut [u8], file_type: FileType, x: f64) {
     let threshold = probability_threshold(x);
     corrupt_payload(payload, file_type, threshold);
@@ -128,8 +123,8 @@ fn corrupt_payload(payload: &mut [u8], file_type: FileType, threshold: u16) {
     if parallel {
         use rayon::prelude::*;
         // Disjoint contiguous regions, each a multiple of 4 so image pixels
-        // never straddle a boundary. Every region seeds its own OS-entropy
-        // generator, keeping per-byte decisions independent across boundaries.
+        // never straddle a boundary. Each region uses the thread-local generator of
+        // whichever worker thread runs it.
         eligible.par_chunks_mut(REGION_BYTES).for_each(|region| {
             let mut rng = rand::thread_rng();
             region_work(region, file_type, threshold, &mut rng);
@@ -168,10 +163,9 @@ fn region_work<R: RngCore>(
 }
 
 /// Corrupts the R, G, and B channels of an RGBA payload chunk, each
-/// independently, with probability threshold / 65536. Upholds the invariant that
-/// the alpha channel is never touched: transparency is preserved so corruption
-/// shows as color noise rather than transparency holes. The low byte of a fresh
-/// u16 draw is the replacement, uniform over 0..=255.
+/// independently, with probability threshold / 65536. Alpha is left alone, so
+/// corruption shows up as color noise and transparent areas keep their opacity. The
+/// low byte of a fresh u16 draw is the replacement, uniform over 0..=255.
 ///
 /// Draws are consumed from `pool` strictly left to right, one per channel for
 /// the decision and one more only when the channel is corrupted; leftover pool
@@ -250,7 +244,7 @@ fn corrupt_text_chunk<R: RngCore>(chunk: &mut [u8], threshold: u16, pool: &[u16]
         if pool[draw] < threshold {
             draw += 1;
             let r = pool[draw];
-            // 689 full copies of 0..94 fit in [0, 65455), so this maps a draw
+            // 689 full copies of the 95 replacements fit in [0, 65455), so this maps a draw
             // to an exactly uniform replacement without rejection. The rare
             // high draw falls back to a direct uniform draw from the stream.
             *byte = if r < TEXT_REPLACEMENT_ACCEPT_MAX {
@@ -269,8 +263,10 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::SeedableRng;
 
-    /// Tolerance for comparing an observed corruption fraction against its expected
-    /// probability, as specified by the milestone.
+    /// Allowed gap between an observed corruption fraction and its expected
+    /// probability. These tests make 50,000 or more draws, where the standard deviation
+    /// of the fraction is at most about 0.002, so 0.01 leaves room for chance and for
+    /// the occasional replacement that happens to equal the original byte.
     const FRACTION_TOLERANCE: f64 = 0.01;
 
     /// Counts how many bytes differ between two equally sized slices.

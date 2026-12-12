@@ -1,10 +1,8 @@
 //! All error types for decayfmt.
 //!
-//! Every error variant that any module can produce lives here, defined once as a
-//! single complete error model. Each message opens with what was expected or what
-//! failed, so a failure is understandable without reading the source. Errors are
-//! returned from library functions, never printed; the CLI
-//! layer is responsible for printing them.
+//! Every error any module can return is a variant here. Each message opens with what
+//! was expected or what failed. Library functions return errors and the CLI prints
+//! them.
 
 use std::fmt;
 
@@ -104,11 +102,9 @@ impl fmt::Display for DecayError {
                 "expected the magic bytes {:?} (DCYF), found {:?}: not a decayfmt file",
                 EXPECTED_MAGIC, found
             ),
-            DecayError::UnsupportedVersion { found } => write!(
-                f,
-                "unsupported format version 0x{:02x}: refusing to guess at another version's layout",
-                found
-            ),
+            DecayError::UnsupportedVersion { found } => {
+                write!(f, "unsupported format version 0x{:02x}", found)
+            }
             DecayError::UnsupportedFileType { found } => write!(
                 f,
                 "expected a file type of image (0x01), text (0x02), or audio (0x03), found 0x{:02x}",

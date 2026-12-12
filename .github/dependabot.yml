@@ -10,15 +10,14 @@ updates:
       interval: monthly
     open-pull-requests-limit: 5
     groups:
-      # Patch and minor bumps land together in one pull request, so a month of routine
-      # drift is a single review rather than five.
+      # Patch and minor bumps land together in one pull request a month.
       routine:
         update-types:
           - minor
           - patch
     ignore:
-      # rand is load bearing for the corruption invariant, and 0.9 renamed the generator
-      # entry points. Upgrade deliberately, not because a version number moved.
+      # rand 0.9 renamed thread_rng and gen_range, which corrupt.rs uses, so a major
+      # rand update needs code changes. Do it by hand.
       - dependency-name: rand
         update-types:
           - version-update:semver-major

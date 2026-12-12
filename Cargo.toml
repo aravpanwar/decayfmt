@@ -2,7 +2,7 @@
 name = "decayfmt"
 version = "0.3.0"
 edition = "2021"
-description = "A file format where decay is a first-class property. Every open permanently corrupts the file."
+description = "A file format for images, text, and audio that decays a little every time decayfmt opens it."
 license = "MIT"
 repository = "https://github.com/aravpanwar/decayfmt"
 readme = "README.md"

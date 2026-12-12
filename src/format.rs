@@ -1,14 +1,11 @@
 //! The decayfmt format definition: the binary header and the filename convention.
 //!
-//! This module owns two pieces of format metadata: the fixed 16-byte header (magic,
-//! version, file type, and a per-type metadata region) and the filename convention that
-//! carries the payload type and the instability value x (`name.idcy<x>` /
-//! `name.tdcy<x>` / `name.adcy<x>`). It
-//! knows nothing about corruption, file I/O, or the CLI. The header is written exactly
-//! once at encode time and never mutated afterward; only the payload that follows it
-//! ever changes. The invariant this module upholds is that a buffer is only accepted
-//! as a header, and a name only accepted as a decayfmt name, if they match this build
-//! exactly. Anything else is a typed refusal, never a guess.
+//! The fixed 16-byte header holds the magic bytes, version, file type, and a per-type
+//! metadata region. The filename carries the payload type and the instability value x
+//! (`name.idcy<x>`, `name.tdcy<x>`, or `name.adcy<x>`). This module does no corruption
+//! or file I/O. Encode writes the header once and nothing rewrites it; only the payload
+//! after it changes. A header with the wrong magic or an unsupported version, or a name
+//! that doesn't fit the convention, returns an error.
 
 use crate::error::DecayError;
 use std::path::Path;
@@ -260,11 +257,10 @@ impl Header {
 
     /// Serializes the header to its fixed 16-byte on-disk form.
     ///
-    /// Upholds the invariant that the reserved bytes are always zero on write. The
-    /// per-type metadata region is written according to the payload type: image
-    /// dimensions as two little-endian u32 values, audio as a little-endian u32 sample
-    /// rate followed by two single-byte fields, and text leaves the region zero. The
-    /// header produced here is written once and never rewritten.
+    /// The reserved bytes are always zero. The per-type metadata region holds image
+    /// dimensions as two little-endian u32 values, or audio as a little-endian u32
+    /// sample rate followed by the channel count and bits per sample, one byte each.
+    /// Text leaves the region zero.
     pub fn write(&self) -> [u8; HEADER_SIZE] {
         let mut bytes = [0u8; HEADER_SIZE];
         bytes[0..4].copy_from_slice(&MAGIC);
@@ -292,10 +288,9 @@ impl Header {
 
     /// Parses and validates a header from the start of a buffer.
     ///
-    /// Upholds the invariant that a header is only accepted if its magic and version
-    /// match this build exactly. The per-type metadata region is read according to the
-    /// file type. The trailing reserved bytes are ignored. Returns a typed error for
-    /// every way the buffer can fail to be a header this build understands.
+    /// The magic bytes must match and the version must equal [`VERSION`]; no other
+    /// version is read. The per-type metadata region is read according to the file
+    /// type, and the reserved bytes are ignored.
     pub fn read(buffer: &[u8]) -> Result<Header, DecayError> {
         if buffer.len() < HEADER_SIZE {
             return Err(DecayError::PayloadTooSmall {
