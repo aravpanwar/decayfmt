@@ -141,7 +141,8 @@ and PowerShell 7 are fine with the line above.
 ### Encode
 
 Turn a source image, text, or audio file into a decayfmt file. Encoding does not modify the
-source file and applies no corruption.
+source file and applies no corruption. The output must refer to a different file, even when
+the source has another name through a link.
 
 ```
 decayfmt encode --input photo.png --output photo.idcy3
@@ -253,6 +254,8 @@ state look different and the corruption sequence cannot be replayed.
   cost their own corruption.
 - Read-only files are rejected with an error, because open must modify the payload before
   displaying it.
+- Invalid image dimensions, invalid audio metadata, and payload sizes that disagree with
+  their image or audio headers are rejected before corruption.
 - The header is never changed after encoding. Only the payload decays.
 - There is no state in the file: no read counter, no timestamp, no record of who opened
   it or when.
