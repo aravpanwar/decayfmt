@@ -114,14 +114,13 @@ pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
             context: format!("couldn't seek past the header in '{}'", path.display()),
             source: error,
         })?;
-    file.write_all(payload)
-        .map_err(|error| DecayError::Io {
-            context: format!(
-                "couldn't write the corrupted payload to '{}'",
-                path.display()
-            ),
-            source: error,
-        })?;
+    file.write_all(payload).map_err(|error| DecayError::Io {
+        context: format!(
+            "couldn't write the corrupted payload to '{}'",
+            path.display()
+        ),
+        source: error,
+    })?;
 
     Ok((header, file_bytes))
 }

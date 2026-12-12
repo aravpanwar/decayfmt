@@ -281,8 +281,7 @@ pub fn encode_bytes(source: &[u8], output: &Path) -> Result<(), DecayError> {
     let (file_type, _x) = crate::format::parse_filename(output)?;
     // There is no source path to report, and naming the output instead would blame a
     // decode failure on a file that was never read.
-    let (header, payload) =
-        build_payload(file_type, source.to_vec(), Path::new(IN_MEMORY_SOURCE))?;
+    let (header, payload) = build_payload(file_type, source.to_vec(), Path::new(IN_MEMORY_SOURCE))?;
     write_decayfmt(output, header, &payload)
 }
 
@@ -375,7 +374,9 @@ mod tests {
 
         for output in [&input, &alias] {
             let error = encode_file(&input, output).expect_err("must refuse the source file");
-            assert!(error.to_string().contains("output refers to the input file"));
+            assert!(error
+                .to_string()
+                .contains("output refers to the input file"));
             let preserved = fs::read(&input).expect("read original source");
             assert_eq!(preserved.as_slice(), source);
         }
