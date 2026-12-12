@@ -2,8 +2,9 @@
 //!
 //! This module owns the entire open flow and all of its file I/O. The order of
 //! operations is fixed and must not be reordered: x is parsed from the filename, the
-//! file is confirmed writable, the payload is corrupted, the corrupted bytes are
-//! written back to disk, and only then is the result displayed. Corruption is written
+//! file is confirmed writable, the header and payload are validated, the payload is
+//! corrupted, the corrupted bytes are written back to disk, and only then is the result
+//! displayed. Corruption is written
 //! before display, so a crash mid-flow cannot produce an uncorrupted read. The whole
 //! read-modify-write sequence runs under an exclusive advisory lock on the file, so
 //! overlapping opens each cost their own corruption instead of overwriting each other.
@@ -74,13 +75,15 @@ pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
         source: error,
     })?;
 
+    let read_error = |error| DecayError::Io {
+        context: format!("couldn't read '{}'", path.display()),
+        source: error,
+    };
     let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes)
-        .map_err(|error| DecayError::Io {
-            context: format!("couldn't read '{}'", path.display()),
-            source: error,
-        })?;
-
+    (&mut file)
+        .take(HEADER_SIZE as u64)
+        .read_to_end(&mut file_bytes)
+        .map_err(read_error)?;
     let header = Header::read(&file_bytes)?;
 
     // The extension prefix and the header must agree on the payload type. If they
@@ -93,9 +96,12 @@ pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
         });
     }
 
-    // Corrupt the payload in place. The header occupies the first HEADER_SIZE bytes
-    // and is left untouched; everything after it is the payload.
-    corrupt(&mut file_bytes[HEADER_SIZE..], header.file_type, x);
+    file.read_to_end(&mut file_bytes).map_err(read_error)?;
+    let payload = &mut file_bytes[HEADER_SIZE..];
+    // Validate before the irreversible write. A truncated image or incomplete audio
+    // frame should still be available for recovery from the bytes that survived.
+    validate_payload(header.metadata, payload.len())?;
+    corrupt(payload, header.file_type, x);
 
     // Persist the corruption by overwriting only the payload region in place, through
     // the same locked handle the payload was read from. The header bytes on disk are
@@ -108,7 +114,7 @@ pub fn decay_in_place(path: &Path) -> Result<(Header, Vec<u8>), DecayError> {
             context: format!("couldn't seek past the header in '{}'", path.display()),
             source: error,
         })?;
-    file.write_all(&file_bytes[HEADER_SIZE..])
+    file.write_all(payload)
         .map_err(|error| DecayError::Io {
             context: format!(
                 "couldn't write the corrupted payload to '{}'",
@@ -167,48 +173,60 @@ fn display_text(payload: &[u8]) -> Result<(), DecayError> {
     open_in_default_app(&viewer_path)
 }
 
-/// Re-encodes a corrupted RGBA payload to a temporary PNG and opens it in the
-/// system's default image viewer.
-///
-/// The raw payload carries no dimensions of its own, so the header's width and
-/// height are required to interpret it. A payload whose length does not match those
-/// dimensions is rejected as a size mismatch rather than displayed partially.
+/// Re-encodes the validated RGBA payload to a temporary PNG for the default viewer.
 fn display_image(payload: &[u8], dimensions: ImageDimensions) -> Result<(), DecayError> {
-    let expected = (dimensions.width as usize)
-        .saturating_mul(dimensions.height as usize)
-        .saturating_mul(RGBA_BYTES_PER_PIXEL);
-    let image = image::RgbaImage::from_raw(dimensions.width, dimensions.height, payload.to_vec())
-        .ok_or(DecayError::PayloadSizeMismatch {
-        expected,
-        found: payload.len(),
-    })?;
-
     let viewer_path = temporary_output_path("png");
-    image
-        .save(&viewer_path)
-        .map_err(|error| DecayError::ImageEncode {
-            context: format!(
-                "couldn't encode display png '{}': {}",
-                viewer_path.display(),
-                error
-            ),
-        })?;
+    image::save_buffer(
+        &viewer_path,
+        payload,
+        dimensions.width,
+        dimensions.height,
+        image::ColorType::Rgba8,
+    )
+    .map_err(|error| DecayError::ImageEncode {
+        context: format!(
+            "couldn't encode display png '{}': {}",
+            viewer_path.display(),
+            error
+        ),
+    })?;
 
     open_in_default_app(&viewer_path)
 }
 
-/// Re-encodes a corrupted PCM payload to a temporary WAV and opens it in the system's
-/// default audio player.
+/// Confirms the payload length and per-type metadata describe something displayable.
 ///
-/// The raw payload carries no playback parameters of its own, so the header's sample
-/// rate, channel count, and bit depth are required to interpret it. WAV is used for the
-/// same reason PNG is used for images: hound is pure Rust, so the binary stays
-/// self-contained, and an uncompressed container reproduces the decayed samples exactly
-/// rather than running them through a lossy encoder that would add its own artifacts.
-///
-/// A payload whose length is not a whole number of frames is rejected as a size
-/// mismatch rather than played back partially.
-fn play_audio(payload: &[u8], spec: AudioSpec) -> Result<(), DecayError> {
+/// Runs before corruption is written, so a file whose header and payload disagree is
+/// refused untouched instead of being decayed and then failing at display. Text has no
+/// metadata and any length is valid.
+fn validate_payload(metadata: Metadata, len: usize) -> Result<(), DecayError> {
+    match metadata {
+        Metadata::Text => Ok(()),
+        Metadata::Audio(spec) => validate_audio_payload(spec, len),
+        Metadata::Image(dimensions) => {
+            let expected = (dimensions.width as usize)
+                .checked_mul(dimensions.height as usize)
+                .and_then(|pixels| pixels.checked_mul(RGBA_BYTES_PER_PIXEL))
+                .filter(|&bytes| bytes != 0)
+                .ok_or_else(|| DecayError::ImageEncode {
+                    context: format!(
+                        "expected supported image dimensions, found {} x {}",
+                        dimensions.width, dimensions.height
+                    ),
+                })?;
+            if expected != len {
+                return Err(DecayError::PayloadSizeMismatch {
+                    expected,
+                    found: len,
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Confirms an audio header can be written as a WAV and the payload holds whole frames.
+fn validate_audio_payload(spec: AudioSpec, len: usize) -> Result<(), DecayError> {
     if spec.bits_per_sample != AUDIO_BITS_PER_SAMPLE {
         return Err(DecayError::AudioEncode {
             context: format!(
@@ -223,21 +241,37 @@ fn play_audio(payload: &[u8], spec: AudioSpec) -> Result<(), DecayError> {
         });
     }
 
-    // Every frame holds one sample per channel, so the payload must divide evenly into
-    // whole frames for the clip to be complete.
     let bytes_per_frame = AUDIO_BYTES_PER_SAMPLE * spec.channels as usize;
-    // `manual_is_multiple_of` suggests `usize::is_multiple_of`, which is stable only
-    // from Rust 1.87; the remainder test keeps the minimum supported Rust version low,
-    // matching the same choice made in corrupt.rs.
-    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-    if payload.len() % bytes_per_frame != 0 {
-        let whole_frames = payload.len() / bytes_per_frame;
-        return Err(DecayError::PayloadSizeMismatch {
-            expected: whole_frames.saturating_add(1) * bytes_per_frame,
-            found: payload.len(),
+    // Hound divides by the sample rate and stores the byte rate as a u32.
+    let max_sample_rate = u32::MAX / bytes_per_frame as u32;
+    if !(1..=max_sample_rate).contains(&spec.sample_rate) {
+        return Err(DecayError::AudioEncode {
+            context: format!(
+                "expected a sample rate from 1 to {max_sample_rate}, found {}",
+                spec.sample_rate
+            ),
         });
     }
 
+    // Every frame holds one sample per channel, so the payload must divide evenly into
+    // whole frames for the clip to be complete.
+    let remainder = len % bytes_per_frame;
+    if remainder != 0 {
+        return Err(DecayError::PayloadSizeMismatch {
+            expected: len.saturating_add(bytes_per_frame - remainder),
+            found: len,
+        });
+    }
+    Ok(())
+}
+
+/// Stores the validated PCM in a temporary WAV and opens it in the default audio player.
+///
+/// WAV is used for the same reason PNG is used for images: hound is pure Rust, so the
+/// binary stays self-contained, and an uncompressed container reproduces the decayed
+/// samples exactly rather than running them through a lossy encoder that would add its
+/// own artifacts.
+fn play_audio(payload: &[u8], spec: AudioSpec) -> Result<(), DecayError> {
     let viewer_path = temporary_output_path("wav");
     let encode_error = |message: String| DecayError::AudioEncode {
         context: format!(
@@ -295,12 +329,30 @@ fn temporary_output_path(extension: &str) -> PathBuf {
 /// The file from the current open cannot be swept here, because the viewer is launched
 /// asynchronously and needs it to outlive this process.
 pub fn sweep_stale_view_files() {
-    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+    sweep_view_files(&std::env::temp_dir());
+}
+
+/// Removes view files from `directory`, matching only the exact names
+/// [`temporary_output_path`] produces: digits, then one of the three display
+/// extensions. A shared prefix alone is not enough, so an unrelated file that happens
+/// to start with `decayfmt_view_` is left alone.
+fn sweep_view_files(directory: &Path) {
+    if let Ok(entries) = std::fs::read_dir(directory) {
         for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with("decayfmt_view_") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+            let name = entry.file_name();
+            let Some((id, extension)) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("decayfmt_view_"))
+                .and_then(|name| name.split_once('.'))
+            else {
+                continue;
+            };
+            if !id.is_empty()
+                && id.bytes().all(|byte| byte.is_ascii_digit())
+                && matches!(extension, "txt" | "png" | "wav")
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
     }
@@ -464,25 +516,63 @@ mod tests {
 
     #[test]
     fn sweeping_removes_stale_view_files() {
-        // A display file from a previous open is a copy of a less corrupted state, so
-        // the sweep must remove it. The current open's own file cannot be swept, since
-        // the viewer is launched asynchronously and needs it to outlive the process.
-        let stale = std::env::temp_dir().join(format!(
-            "decayfmt_view_{}.txt",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system clock before unix epoch")
-                .as_nanos()
-        ));
+        let directory = unique_temp_path("views");
+        fs::create_dir(&directory).expect("create isolated temp directory");
+        let stale = directory.join("decayfmt_view_123.txt");
+        let other_text = directory.join("decayfmt_view_notes.txt");
+        let other_extension = directory.join("decayfmt_view_123.log");
         fs::write(&stale, b"a less corrupted state").expect("write stale view file");
-        assert!(stale.exists(), "the stale file must exist before the sweep");
+        fs::write(&other_text, b"notes").expect("write unrelated text");
+        fs::write(&other_extension, b"logs").expect("write unrelated log");
 
-        sweep_stale_view_files();
+        sweep_view_files(&directory);
 
-        assert!(
-            !stale.exists(),
-            "the sweep must remove view files left by earlier opens"
-        );
+        assert!(!stale.exists());
+        assert!(other_text.exists());
+        assert!(other_extension.exists());
+
+        fs::remove_file(other_text).expect("remove unrelated text fixture");
+        fs::remove_file(other_extension).expect("remove unrelated log fixture");
+        fs::remove_dir(directory).expect("remove temp directory");
+    }
+
+    #[test]
+    fn malformed_payloads_are_rejected_without_rewriting_the_file() {
+        let cases = [
+            ("short.idcy10", Header::for_image(16, 16), 1020),
+            ("long.idcy10", Header::for_image(16, 16), 1028),
+            ("zero-width.idcy10", Header::for_image(0, 16), 1024),
+            (
+                "overflow.idcy10",
+                Header::for_image(u32::MAX, u32::MAX),
+                1024,
+            ),
+            ("partial.adcy10", Header::for_audio(44_100, 2, 16), 1023),
+            (
+                "zero-channels.adcy10",
+                Header::for_audio(44_100, 0, 16),
+                1024,
+            ),
+            ("zero-rate.adcy10", Header::for_audio(0, 2, 16), 1024),
+            ("overflow.adcy10", Header::for_audio(u32::MAX, 2, 16), 1024),
+            ("wrong-bits.adcy10", Header::for_audio(44_100, 2, 8), 1024),
+        ];
+        for (name, header, len) in cases {
+            let path = unique_temp_path(name);
+            let mut original = header.write().to_vec();
+            original.resize(HEADER_SIZE + len, 0);
+            fs::write(&path, &original).expect("write malformed file");
+
+            let error = decay_in_place(&path).expect_err("must refuse a malformed payload");
+            assert!(matches!(
+                error,
+                DecayError::PayloadSizeMismatch { .. }
+                    | DecayError::ImageEncode { .. }
+                    | DecayError::AudioEncode { .. }
+            ));
+            assert_eq!(fs::read(&path).expect("read malformed file"), original);
+            fs::remove_file(path).expect("remove malformed fixture");
+        }
     }
 
     #[test]
