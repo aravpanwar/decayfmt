@@ -2,9 +2,9 @@
 //!
 //! Builds one 2048x2048 RGBA image (16 MiB raw payload) and one 16 MiB text
 //! source, saves each once outside the timed region, then times
-//! `encode::encode_file` repeatedly on the same pair of paths. Reports
-//! wall-time per encode; the numbers bound what any client can achieve end to
-//! end, since PNG decode and disk I/O dominate.
+//! `encode::encode_file` repeatedly on the same pair of paths and reports wall
+//! time per encode. Each timed encode includes reading the source, decoding it,
+//! and writing the output.
 //!
 //! Usage: `cargo bench --bench encode` (release profile by default).
 

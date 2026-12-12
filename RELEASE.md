@@ -31,10 +31,10 @@ fixing the cause and releasing a new patch version rather than retrying the same
 
 ## Dependencies
 
-Dependabot opens a pull request each month when crates or actions update, grouped so a
-month of routine drift is one review. CI runs against every one, so merging a green pull
-request is the whole process. Major bumps come as their own pull request; `rand` is
-excluded from those because the corruption invariant depends on it.
+Dependabot opens one grouped pull request a month for crate and action updates, and CI
+runs on it. If CI passes, merge it. Major version bumps get their own pull request,
+except `rand`, which Dependabot skips because a major update renames the generator
+functions `corrupt.rs` uses. Update it by hand.
 
 Before cutting a release, run `cargo update` and commit the lockfile with the release.
 That catches drift at the one moment everything is being tested anyway.

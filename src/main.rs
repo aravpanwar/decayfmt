@@ -1,10 +1,8 @@
 //! decayfmt command line entry point.
 //!
-//! This layer only parses arguments and delegates to the module that does the
-//! work. It holds no business logic: encoding lives in encode.rs. Its one extra
-//! responsibility is presentation, since library functions return errors rather
-//! than printing them; this is the single place a decayfmt error is shown to the
-//! user and turned into a non-zero exit code.
+//! Parses arguments, calls into the library, and prints any error. Library functions
+//! return errors instead of printing them, so this is where an error reaches the user
+//! and becomes a non-zero exit code.
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -15,7 +13,7 @@ use std::process::ExitCode;
 #[command(
     name = "decayfmt",
     version,
-    about = "A file format where opening a file corrupts it."
+    about = "A file format that decays a little every time decayfmt opens it."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,8 +48,8 @@ fn main() -> ExitCode {
 
     let result = match cli.command {
         Command::Encode { input, output } => {
-            // Open sweeps on its own. Encode sweeps here so it also clears the snapshot
-            // of a past decay state that the previous display left in the temp folder.
+            // Open sweeps on its own. Encode sweeps here too, so temp copies left by the
+            // last display are deleted whichever command runs next.
             decayfmt::open::sweep_stale_view_files();
             decayfmt::encode::encode_file(&input, &output)
         }
