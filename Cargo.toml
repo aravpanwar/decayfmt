@@ -24,6 +24,9 @@ symphonia = { version = "0.6", default-features = false, features = [
     "wav", "flac", "mp3", "ogg", "vorbis", "pcm",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [profile.release]
 strip = true
 

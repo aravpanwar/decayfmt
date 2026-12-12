@@ -197,6 +197,7 @@ dependencies = [
  "rand",
  "rayon",
  "symphonia",
+ "windows-sys",
 ]
 
 [[package]]
