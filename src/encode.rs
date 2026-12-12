@@ -1,10 +1,8 @@
 //! Encode a source file into a decayfmt file.
 //!
-//! This module reads a source image, text, or audio file, builds the fixed header via
-//! format.rs, and writes the header followed by the raw, uncorrupted payload. The
-//! invariant it upholds is that encoding never corrupts: a freshly encoded file is
-//! clean. Corruption only ever happens at open time, in open.rs. All file I/O for
-//! the encode flow lives here.
+//! This module reads a source image, text, or audio file, builds the header via
+//! format.rs, and writes the header followed by the raw payload. Encoding applies no
+//! corruption; that only happens when the file is opened.
 
 use crate::error::DecayError;
 use crate::format::{FileType, Header, AUDIO_BITS_PER_SAMPLE};
@@ -244,19 +242,12 @@ fn file_identity(file: &File) -> io::Result<(u32, u32, u32)> {
 
 /// Encodes a source file at `input` into a decayfmt file at `output`.
 ///
-/// The payload type and the instability value x both come from the output filename
-/// (`name.idcy<x>`, `name.tdcy<x>`, or `name.adcy<x>`), parsed by the same routine
-/// open uses, so an output name that could never be opened, a missing or malformed x,
-/// is refused here rather than producing a permanently unopenable file. The source is
-/// read and turned into a raw payload (RGBA for images, UTF-8 for text, 16-bit PCM for
-/// audio), and the header plus payload are written out. No corruption is applied; the
-/// produced file is clean and parses cleanly via format.rs. The value of x is not
-/// stored; it lives only in the filename. An output that is the input under another
-/// name, including a hard link, is refused before anything is truncated.
+/// The output name sets the payload type and x. It goes through the same parser open
+/// uses before the source is read, so a name open couldn't parse is refused up front.
+/// Images become raw RGBA, text stays UTF-8, and audio becomes 16-bit PCM. x is not
+/// stored in the file. An output that is the input under another name, including a
+/// hard link, is refused before anything is truncated.
 pub fn encode_file(input: &Path, output: &Path) -> Result<(), DecayError> {
-    // Parse the output name first, before any read: an output name that could
-    // never be opened is refused rather than producing a permanently unopenable
-    // file.
     let (file_type, _x) = crate::format::parse_filename(output)?;
 
     let read_error = |error| DecayError::Io {
